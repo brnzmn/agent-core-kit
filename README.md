@@ -21,6 +21,8 @@ claude
 /setup
 ```
 
+The installer checks whether Claude Code and Codex already have credentials on this machine. If a connection needs setup, use the CLI login it prints. Claude Code and Codex manage their own credentials.
+
 `/setup` is a short interview that writes your rulebook and config, syncs both tools and checks the result. Then run `/hooks` once inside Codex and trust the kit's hooks.
 
 ## Requirements

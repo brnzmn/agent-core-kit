@@ -128,6 +128,17 @@ class Sandbox(unittest.TestCase):
 
 
 class FirstInstall(Sandbox):
+    def test_reports_cli_auth_status_without_showing_cli_output(self):
+        fake_bin = os.path.join(self.tmp, 'bin')
+        for name, args, status in (('claude', 'auth status', 0), ('codex', 'login status', 1)):
+            path = os.path.join(fake_bin, name)
+            write(path, f'#!/bin/sh\n[ "$*" = "{args}" ] || exit 99\necho PRIVATE-CLI-OUTPUT\nexit {status}\n')
+            os.chmod(path, 0o755)
+        out = self.ok(PATH=fake_bin + os.pathsep + self.path)
+        self.assertIn('Claude Code: credentials available.', out.stdout)
+        self.assertIn('Codex: check your connection with codex login status or run codex login.', out.stdout)
+        self.assertNotIn('PRIVATE-CLI-OUTPUT', out.stdout + out.stderr)
+
     def test_installs_beside_what_the_user_has(self):
         out = self.ok()
         self.assertIn('/setup', out.stdout)
