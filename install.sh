@@ -76,6 +76,18 @@ preflight() {
 
 build() { "$PY" "$CORE/bin/build.py" "$@" || die "bin/build.py $* failed (see above). Backups, if any: $(tilde "$LOCAL/backups")"; }
 
+show_cli_connection() {
+  local cli="$1" label="$2" login="$3"
+  shift 3
+  if ! command -v "$cli" >/dev/null 2>&1; then
+    printf '  %s: install the CLI, then run %s.\n' "$label" "$login"
+  elif "$cli" "$@" </dev/null >/dev/null 2>&1; then
+    printf '  %s: credentials available.\n' "$label"
+  else
+    printf '  %s: check your connection with %s or run %s.\n' "$label" "$cli $*" "$login"
+  fi
+}
+
 is_installed() { [ -f "$CLAUDE_DIR/hooks/agent-core/guard.py" ] && [ -f "$CLAUDE_DIR/hooks/agent-core/.core-dir" ]; }
 
 git_identity() {
@@ -176,9 +188,10 @@ first_install() {
   git_hooks install
   echo "7/7  Checking"
   "$PY" "$CORE/bin/build.py" --check || true
+  printf '\nInstalled.\n\nAI connections on this machine\n'
+  show_cli_connection claude 'Claude Code' 'claude auth login' auth status
+  show_cli_connection codex 'Codex' 'codex login' login status
   cat <<MSG
-
-Installed.
 
 Next:
   1. Start a new Claude Code session so the hooks and subagents load.
