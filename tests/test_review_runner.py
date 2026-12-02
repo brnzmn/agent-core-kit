@@ -925,7 +925,8 @@ class AutomaticRun(unittest.TestCase):
                 patch.object(runner.shutil, 'which', return_value='/bin/tool'), \
                 patch.object(runner, 'sh', side_effect=[completed(1, json.dumps(envelope)), completed()]):
             codex = runner.codex_review('origin/master', False)
-        with patch.object(runner, 'sh', return_value=completed(4, "VERDICT: BLOCK\nYou've hit your weekly limit")):
+        with patch.object(runner.shutil, 'which', return_value='/bin/claude'), \
+                patch.object(runner, 'sh', return_value=completed(4, "VERDICT: BLOCK\nYou've hit your weekly limit")):
             claude = runner.claude_review('origin/master')
         for name, opts in (('Codex', {'codex': codex}), ('Claude', {'claude': claude})):
             with self.subTest(provider=name):
