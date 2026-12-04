@@ -178,7 +178,7 @@ class FirstInstall(Sandbox):
             self.assertTrue(os.path.isfile(os.path.join(self.codex, 'agents', f + '.toml')), f)
         self.assertTrue(os.path.isfile(os.path.join(self.codex, 'rules', 'agent-core.rules')))
         # every kit hook points at the installed scripts
-        self.assertEqual(json.dumps(s['hooks']).count(MARK), 7)
+        self.assertEqual(json.dumps(s['hooks']).count(MARK), 9)
         (boxes,) = [e for e in s['hooks']['PreToolUse'] if 'ask_pick.py' in json.dumps(e)]
         self.assertEqual(boxes['matcher'], 'AskUserQuestion|mcp__ccd_turn__wrap_up')
         self.assertEqual(s['model'], 'opus')
@@ -1358,7 +1358,7 @@ class SettingsTemplate(unittest.TestCase):
         timeouts = dict((h['command'].split('/')[-1].split()[0], h['timeout'])
                         for es in self.template['hooks'].values() for e in es for h in e['hooks'])
         self.assertEqual(timeouts, {'guard.py': 30, 'budget.py': 10, 'ask_pick.py': 10, 'capture.py': 10,
-                                    'session_start.py': 15, 'stop_steps.py': 10})
+                                    'connector_merge.py': 10, 'session_start.py': 15, 'stop_steps.py': 10})
         self.assertEqual(self.template['cleanupPeriodDays'], 90)
 
 
