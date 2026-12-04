@@ -1,5 +1,6 @@
 """Executable SQL and shell lines must remain visible after substitution and heredoc normalization."""
 import sqlite3
+import subprocess
 import unittest
 
 import helpers
@@ -8,6 +9,11 @@ import test_guard_review_inputs as inputs
 class SqlOperandsAndHeredocs(unittest.TestCase):
     setUp = inputs.ReviewedGuardInputs.setUp
     decide = inputs.ReviewedGuardInputs.decide
+
+    def unmarked_repo(self):
+        repo = self.cwd / 'unmarked-repo'
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, capture_output=True)
+        return str(repo)
 
     def test_substituted_sql_is_not_hidden_by_shell_markers(self):
         for command in ('psql -c "$(printf \'DROP TABLE records\')"',
@@ -134,13 +140,14 @@ class SqlOperandsAndHeredocs(unittest.TestCase):
         self.assertEqual(self.decide("cat <<'EOF'\nordinary data\nEOF\ngit reset --hard"), 'deny')
 
     def test_literal_heredoc_text_inside_quoted_substitutions_is_data(self):
+        repo = self.unmarked_repo()
         bodies = ("Don't break it", "it's fine", 'steps:\n1) first\n2) second', 'an unmatched ( paren',
                   'use `ls` and `git status` here', "Don't (maybe\n- 1) item `x`\n\"quoted\" # not a comment")
         for body in bodies:
             for command in ("git commit -m \"$(cat <<'EOF'\n%s\nEOF\n)\"" % body,
                             "git commit -m \"$(cat <<-'EOF'\n\t%s\n\tEOF\n)\"" % body):
                 with self.subTest(command=command):
-                    self.assertIsNone(helpers.bash(command)[0])  # the lane scratch dir would deny any git commit
+                    self.assertIsNone(helpers.bash(command, cwd=repo)[0])
             for command in ("gh pr create --title t --body \"$(cat <<'EOF'\n%s\nEOF\n)\"" % body,
                             "echo \"$(cat <<'EOF'\n%s\nEOF\n)\" \"$(cat <<'EOF'\nsecond: it's\nEOF\n)\"" % body):
                 with self.subTest(command=command):
@@ -148,10 +155,11 @@ class SqlOperandsAndHeredocs(unittest.TestCase):
         self.assertIsNone(self.decide("echo \"$(echo \"$(cat <<'EOF'\nDon't (1)\nEOF\n)\")\""))
 
     def test_commands_around_and_inside_quoted_substitution_heredocs_still_run_checks(self):
+        repo = self.unmarked_repo()
         for command in ("git commit -m \"$(cat <<'EOF'\nDon't\nEOF\n)\" && git reset --hard",
                         "git commit -m \"$(cat <<'EOF'\nDon't\nEOF\n)\"\ngit reset --hard"):
             with self.subTest(command=command):
-                decision, out = helpers.bash(command)
+                decision, out = helpers.bash(command, cwd=repo)
                 self.assertEqual(decision, 'deny')
                 self.assertIn('reset', out['hookSpecificOutput']['permissionDecisionReason'].lower())
         for command in ("echo \"$(cat <<'EOF'\nDon't\nEOF\ngit reset --hard\n)\"",

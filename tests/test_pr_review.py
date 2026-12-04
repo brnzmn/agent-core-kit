@@ -135,6 +135,10 @@ class PrReview(unittest.TestCase):
         with open(os.path.join(self.fake, 'codex.json'), 'w') as fh:
             json.dump(data, fh)
 
+    def codex_approves(self, summary, findings=()):
+        result = {'verdict': 'approve', 'summary': summary, 'findings': list(findings), 'next_steps': []}
+        self.codex_says(json.dumps(result), result)
+
     def review(self, *args, path=None):
         env = dict(os.environ, PATH=path or self.bin + os.pathsep + os.environ['PATH'], FAKE=self.fake)
         env.pop('AGENT_CORE_GH', None)
@@ -218,10 +222,14 @@ class PrReview(unittest.TestCase):
         body = self.comment()
         self.assertTrue(body.startswith('## Codex review\nhead: %s\n\n' % self.head))
         self.assertTrue(body.endswith('\n\nVERDICT: BLOCK\n'))
-        self.assertIn('review --wait --json --base ' + self.base, self.calls('node-calls'))
-        self.assertNotIn('adversarial', self.calls('node-calls'))
+        call = self.calls('node-calls')
+        self.assertIn('adversarial-review --wait --json --base ' + self.base, call)
+        self.assertIn('blocking threshold is P0/P1', call)
 
-        self.codex_says('[P2] feature.txt:1 name could be clearer.')
+        self.codex_approves('Reviewed the committed changes.', [{
+            'severity': 'medium', 'title': 'Incorrect empty state', 'body': 'Shows a stale count.',
+            'file': 'feature.txt', 'line_start': 1, 'line_end': 1, 'confidence': .95,
+            'recommendation': 'Reset the count.'}])
         out = self.review('7', 'codex')
         self.assertEqual(out.returncode, 0, out.stdout)
         self.assertTrue(self.comment().endswith('\n\nVERDICT: PASS\n'))
@@ -236,7 +244,7 @@ class PrReview(unittest.TestCase):
         self.assertTrue(body.endswith('\n\nVERDICT: BLOCK\n'))
         self.assertIn('adversarial-review --wait --json --base ' + self.base, self.calls('node-calls'))
 
-        self.codex_says('Nothing found.', {'verdict': 'approve'})
+        self.codex_approves('Nothing found after reviewing the committed changes.')
         out = self.review('7', 'codex', '--adversarial')
         self.assertEqual(out.returncode, 0)
         self.assertTrue(self.comment().endswith('\n\nVERDICT: PASS\n'))
@@ -262,6 +270,15 @@ class PrReview(unittest.TestCase):
         out = self.review('7', 'codex')
         self.assertEqual(out.returncode, 3)
         self.assertIsNone(self.comment())
+
+    def test_codex_incomplete_review_posts_nothing(self):
+        for result in (None, {'verdict': 'incomplete', 'summary': 'Review interrupted.',
+                              'findings': [], 'next_steps': []}):
+            with self.subTest(result=result):
+                self.codex_says(json.dumps(result) if result else 'No findings.', result)
+                out = self.review('7', 'codex')
+                self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
+                self.assertIsNone(self.comment())
 
     def test_long_review_is_cut_so_the_verdict_survives(self):
         self.claude_says('x' * 70000 + '\n\nVERDICT: BLOCK\n')
@@ -316,7 +333,7 @@ class PrReview(unittest.TestCase):
 
     def test_codex_reviews_are_redacted_too(self):
         secret = FAKE_SECRETS['github personal token']
-        self.codex_says('[P2] logs %s on failure' % secret)
+        self.codex_approves('The action logs %s on failure.' % secret)
         out = self.review('7', 'codex')
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertNotIn(secret, self.comment())

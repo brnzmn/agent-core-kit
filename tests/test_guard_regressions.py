@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import CORE, TEST_CONFIG, bash, env_for, make_local  # noqa: E402
@@ -16,7 +17,10 @@ GUARD = os.path.join(CORE, 'claude', 'hooks', 'guard.py')
 
 
 def decision(command, cwd='/work/project', local=None):
-    return bash(command, cwd=cwd, local=local)[0]
+    # These fixtures define Git config in the command under test.
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_CONFIG')}
+    with patch.dict(os.environ, env, clear=True):
+        return bash(command, cwd=cwd, local=local)[0]
 
 
 class EnvSplitString(unittest.TestCase):

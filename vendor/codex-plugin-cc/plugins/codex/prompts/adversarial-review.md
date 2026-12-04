@@ -49,7 +49,8 @@ A finding should answer:
 Return only valid JSON matching the provided schema.
 Keep the output compact and specific.
 Use `needs-attention` if there is any material risk worth blocking on.
-Use `approve` only if you cannot support any substantive adversarial finding from the provided context.
+Use `approve` only after a complete review with no findings at the blocking threshold stated in User focus. If no threshold is given, use `approve` only if you cannot support any substantive adversarial finding from the provided context.
+Use `incomplete` if you could not complete the target review, unless you already confirmed a blocking finding. Explain what prevented completion in the summary.
 Every finding must include:
 - the affected file
 - `line_start` and `line_end`

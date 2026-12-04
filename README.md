@@ -142,11 +142,12 @@ Use `--to gemini` on a second-opinion request to send its supplied text to Gemin
 A plain `git push` that would put the head of an open PR onto a gated branch is denied, because it skips the gate and leaves no record of an order. The check lists the open PRs into that branch with one `gh api` call and compares their heads with the commit being pushed; it looks at where each refspec points, at the current branch when none is named, at `--all`, and at a saved upstream. A push that follows a merge, pull or rebase in the same command has to run on its own. The repository must be covered by `pr_gate.repos`. If GitHub does not answer in time, the push goes through as before.
 
 Invoke the installed review runner from the PR checkout. Fallback tests run offline in a disposable
-Docker container. Build the worker once from a trusted checkout: `docker build -t agent-core-review-tests:1 tools/review-tests`. Keep the local Docker engine
+Docker container. Build the current worker from a trusted checkout: `docker build -t agent-core-review-tests:2 tools/review-tests`. Keep the local Docker engine
 running when using fallback. The worker receives a shallow snapshot of the reviewed commit, without the
-reviewer's files, environment or credentials. If it cannot run the configured full suite, the merge stays held.
+reviewer's files, environment or credentials. Passing unittest, pytest, Jest/Vitest and Node TAP results can supply test evidence. If the configured full suite cannot run, the merge stays held.
 Verify the worker with `python3 tools/review-tests/probe.py`.
 
+- A passing review requires a completed provider response and an explicit verdict. Claude must return one terminal verdict. Codex requires a structured verdict, including for an adversarial review. Partial blockers still hold the gate.
 - **Claude reviews Codex's own diffs.** Codex runs the `claude-review` skill, which starts a read-only Claude Opus session. The wrapper supplies the committed diff on stdin and disables all tools, so the reviewer cannot open host files or run Git commands. A configured provider outage uses the same review gate fallback. Set `AGENT_CORE_CLAUDE_REVIEW_MODEL=fable` to use the next reviewer tier; the default is `opus`, and other values are refused before Claude runs.
 - **Lanes.** A lane is a worktree one tool works in. `bin/lane.sh <worktree> <claude|codex>` writes `.agent-lane` there, and the other tool's guard refuses commits in it. Work crosses over through a note from `/handoff`.
 - **The Codex plugin.** OpenAI's plugin adds `/codex:review`, `/codex:adversarial-review`, `/codex:rescue`, `/codex:status`, `/codex:result` and `/codex:cancel` to Claude Code. Rescue is read-only unless you pass `--write`, and the stop-time review gate stays off.
@@ -158,7 +159,7 @@ and posts the actual exit code and positive test count. It checks clean source a
 publishing. The gate checks the author, exact head, base branch, base commit and configured command. A change to the
 base branch's tip aborts an in-flight automatic run and invalidates its completed result, even if the PR head is
 unchanged. Run `auto` again against the current base. Supported test summaries are
-unittest, pytest and Jest/Vitest; no positive test count means no passing evidence. Existing personal configs stay
+unittest, pytest, Jest/Vitest and Node TAP; no positive test count means no passing evidence. Existing personal configs stay
 unchanged during updates; use `/setup` or edit `local/config.json` to opt in and configure test commands.
 
 Fallback test commands must work offline without embedded credentials. Credential-like assignments and key,
@@ -200,7 +201,9 @@ Write paths the guard cannot resolve as one known word are held whenever protect
 
 Two more hooks guard the instruction files. The budget hook denies edits that add log entries to an instruction file or push it past its line budget: the rulebook 120 lines, each adapter 60, a repo's AGENTS.md 150, a CLAUDE.md that imports AGENTS.md 40, each `.claude/rules` file 80. The Stop hook pushes back once when a turn ends by handing work to you that the agent could do. It stays quiet about open tasks while Claude Code reports background work or a scheduled wake-up, because the turn is pausing, not ending. It also pushes back once on a closing question that marks the agent's own pick ("my pick", "(Recommended)", "I'd go with X. Is that fine?"). The question-box hook does the same for `AskUserQuestion` and the desktop app's next-step box: it denies a box that puts the agent's own pick or next step to you. A box about something only you decide passes (deleting data the agent did not create, spend over your limit, a message sent as you, a first public launch, creative direction, taking a running service down), and so does an ask that begins "Needs you:" and any box in plan mode.
 
-A guard exception prints a denial and logs to `local/learning/hook-errors.log`. A timeout or killed guard process can still let the call through because the outer hook uses `|| true`. Neither layer covers commands run inside scripts (`bash x.sh`, `python -c`), MCP tools other than SQL ones, or hosted tools. The hooks stop accidents, not a determined agent: an agent with shell access can edit `local/config.json` or `local/AGENTS.md` like any other file, so review what your agents change there.
+When the PR gate covers a repository and branch, the installed GitHub connector hooks direct immediate merges to the shell gate with the inspected head SHA. Scheduling auto-merge through the Codex GitHub connector is blocked for repositories covered by the gate, since the base and head can change before it runs. Codex may ask you to trust the new hooks after syncing.
+
+A guard exception prints a denial and logs to `local/learning/hook-errors.log`. A timeout or killed guard process can still let the call through because the outer hook uses `|| true`. Neither layer covers commands run inside scripts (`bash x.sh`, `python -c`), MCP tools outside the SQL and GitHub merge matchers, or hosted tools outside the local hooks. The hooks stop accidents, not a determined agent: an agent with shell access can edit `local/config.json` or `local/AGENTS.md` like any other file, so review what your agents change there.
 
 ## The learning loop
 

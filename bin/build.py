@@ -521,10 +521,18 @@ def codex_rules():
 
 
 def codex_hooks():
+    from shlex import quote
+
+    import connector_merge
+
     def hook(mode, timeout=10):
         return {'type': 'command', 'command': '%s %s %s' % (HOOK_PYTHON, CODEX_HOOK_SCRIPT, mode), 'timeout': timeout}
+    merge_script = quote(os.path.join(HOOKS_DST, 'connector_merge.py'))
+    merge_hook = {'type': 'command', 'command': '%s %s || exit 2' % (HOOK_PYTHON, merge_script), 'timeout': 10}
     return {'PreToolUse': [{'matcher': '^Bash$', 'hooks': [hook('pre-bash')]},
-                           {'matcher': '^apply_patch$', 'hooks': [hook('pre-patch')]}],
+                           {'matcher': '^apply_patch$', 'hooks': [hook('pre-patch')]},
+                           {'matcher': connector_merge.MATCHER, 'hooks': [merge_hook]},
+                           {'matcher': connector_merge.AUTO_MATCHER, 'hooks': [merge_hook]}],
             'SessionStart': [{'matcher': '^startup$', 'hooks': [hook('session-start', 15)]}],
             'UserPromptSubmit': [{'hooks': [hook('prompt')]}],
             'Stop': [{'hooks': [hook('stop')]}]}
