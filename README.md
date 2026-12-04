@@ -1,6 +1,6 @@
 # agent-core-kit
 
-One rulebook, one set of guards, one learning loop, shared by Claude Code and Codex. Claude orchestrates and does the judgment work. Codex gives a second opinion, reviews PRs next to Claude, and takes overflow work when your Claude week runs low. Your personal rules and settings live in `local/`, which updates never touch.
+One rulebook, one set of guards, one learning loop, shared by Claude Code and Codex. Codex handles new tasks by default. Claude takes over when it is signed in and has more weekly headroom. Both review code through the PR gate. Your personal rules and settings live in `local/`, which updates never touch.
 
 ## Short version
 
@@ -82,6 +82,7 @@ The pre-commit hook is skipped, with a message, in repos whose hooks come from t
 | Create, list or retire a worktree safely | `/worktree` |
 | Get a read-only Claude review of a Codex diff | the `claude-review` skill, in Codex |
 | Review a PR, including provider outages | `python3 ~/agent-core-kit/bin/pr_review.py <pr> auto` (`claude`, `codex`, and `codex --adversarial` remain available). To merge on your order when the gate holds the PR: `... <pr> --owner-go "<your words>"`. To merge after review round two still blocks and the blockers are fixed: `... <pr> --close` |
+| Get an independent second opinion on a plan or diff | `python3 ~/agent-core-kit/bin/second.py --plan FILE --from codex` |
 | See plan usage and where new lanes should go | `python3 ~/agent-core-kit/bin/usage.py` |
 | Redo the first-run interview | `/setup` |
 | Compare what is installed with the kit | `bash ~/agent-core-kit/install.sh --check` |
@@ -96,6 +97,7 @@ Some skills load on their own when the task matches: `explain-codebase`, `verify
 | `secret.sh` | Stores and reads tokens as `agent/<provider>/<account>` in the macOS keychain, or the desktop secret store on Linux. Values never pass through argv. |
 | `lint.py` | Checks instruction files against their line budgets and flags log sections, stale paths and shouting. |
 | `learn.py`, `apply.py` | The learning loop: capture, mine, bundle, and apply approved proposals. |
+| `second.py` | Claude, Codex or optional Gemini advice on a plan, committed diff or question. |
 | `usage.py` | Claude and Codex plan usage in under 10 seconds, plus the routing call. A number it cannot read is reported as unknown, never guessed. |
 | `pr_review.py`, `claude-review.sh` | The two PR reviews, the read-only Claude review, the merge on your order (`--owner-go`), and the close after two blocked rounds (`--close`). |
 | `lane.sh` | Marks a worktree as one tool's lane. |
@@ -120,10 +122,15 @@ Some skills load on their own when the task matches: `explain-codebase`, `verify
 
 Subagents without a pinned model run on Sonnet. When a model refuses or a task keeps failing, the agent names the next tier to try (advisor, then Opus, then Sonnet) and never Haiku.
 
+### Optional Gemini advice
+
+Use `--to gemini` on a second-opinion request to send its supplied text to Gemini through Google or OpenRouter. Configure `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `OPENROUTER_API_KEY`, or store a key with `bin/secret.sh set google/gemini` or `bin/secret.sh set openrouter/gemini`. The chosen provider receives the redacted material in one bounded request. The provider may charge for usage. Set `"advice": {"gemini_fallback": true}` in `local/config.json` to allow Gemini on implicit Codex requests when Claude is confirmed unavailable. An explicit provider choice always wins.
+
 ## How Claude and Codex split the work
 
 - **Claude orchestrates.** Planning, delegation, judgment calls and work you steer stay in Claude Code.
-- **Codex is the second opinion and the overflow lane.** New implementation lanes go to Claude until `bin/usage.py` reports Claude's weekly usage past `routing.claude_week_limit_pct` (80 by default). Past that, new lanes go to Codex. If both are past it, running lanes finish and no new ones start.
+- **New tasks start on Codex by default.** Signed-in Claude takes over with at least 15 percentage points more weekly headroom, or when Codex reaches the cap and Claude has headroom or unknown usage. The cap for either provider defaults to 80%. When Codex is at the cap and Claude is ineligible, finish existing work and open no new lanes. `bin/usage.py --json` includes the recommendation in `builds` (`codex`, `claude`, or `null`).
+- **Use a second opinion for consequential plans, risky diffs and recurring bugs.** `bin/second.py` accepts `--plan FILE`, `--diff REF` (compared with the current committed head), or a quoted question. Set `--from codex` or `--from claude` if the caller is ambiguous. It sends the supplied text with secret-like strings redacted. Advice stays outside the PR gate.
 - **The review gate covers deploy branches.** `pr_review.py <pr> auto` attempts both providers on the exact PR head. Both must pass when available. If `pr_gate.allow_single_on_unavailable` is enabled, a confirmed quota, authentication, service or missing-CLI outage may use one real PASS plus a passing configured full test suite. Claude runs with `--output-format json`: typed API status fields classify quota, authentication and service outages. A bad model or request, a budget or turn limit, and a completed result hold the gate. For older Claude CLIs and CLI-built errors without an API status, only a short diagnostic (at most 500 characters) may establish an outage; a long partial review cannot. Codex requires typed provider error codes. A missing CLI is checked independently. A BLOCK always holds the merge. Both unavailable, malformed results, timeouts, failed tests or stale evidence hold it too. Only your signed-in gh user or `pr_gate.reviewers` may publish counted evidence; only `pr_review.py` posts it. A new commit needs fresh reviews and tests. Codex bot reviews cannot supply the outage fallback. Once an automatic run starts, its latest completed result controls the gate. Failed or interrupted automatic runs require a fresh successful `auto` run; manual verdict comments cannot reuse an older automatic success.
 
 `pr_gate.required_reviews: 1` selects one review per PR, by the vendor that did not write it. A head branch that starts with `codex/` is Codex's, so Claude reviews it; any other head branch gets Codex. The merge gate then wants a PASS from that reviewer only, and a PASS from the other vendor never opens it. `auto` runs only the required reviewer. It runs the other one only when the required one is unavailable and `pr_gate.allow_single_on_unavailable` is on, and then the usual fallback applies: a real PASS plus passing full tests. Codex's GitHub app does not count as the one review. Any other value of the key, or none, keeps both reviews.
@@ -247,7 +254,8 @@ Hooks capture corrections in both tools without being asked. `/learn review` min
 | `pr_gate.allow_single_on_unavailable` | `false` | Allow one real PASS plus passing full tests when the other provider is confirmed unavailable. A BLOCK still holds. |
 | `pr_gate.required_reviews` | `2` | `2` wants a PASS from both Claude and Codex. `1` wants one, from the vendor that did not write the PR: a head branch that starts with `codex/` is reviewed by Claude, any other by Codex. Any other value keeps `2`. |
 | `pr_gate.test_commands` | `{}` | GitHub repo name to full test command argument array, for example `{"acme/shop": ["python3", "-m", "unittest", "discover", "-s", "tests"]}`. Required for the outage fallback. |
-| `routing.claude_week_limit_pct` | `80` | Past this share of Claude's weekly limit, new lanes go to Codex. |
+| `routing.claude_week_limit_pct` | `80` | Weekly usage cap for routing either provider. |
+| `advice.gemini_fallback` | `false` | Let implicit Codex advice requests use configured Gemini when Claude is confirmed unavailable. |
 | `codex.models` | `{}` | Role (`explorer`, `worker`, `verifier`, `reviewer`, or the Claude names `Explore`, `worker`, `verifier`, `reviewer`) to Codex model name. Empty means no model line, so Codex uses its default. |
 | `codex.pin_memories_off` | `false` | Write `memories = false` into Codex's config. Only done while no Codex process runs; on Python without tomllib only in simple files, otherwise it says how to set it by hand. Uninstall undoes it. |
 

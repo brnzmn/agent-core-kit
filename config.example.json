@@ -13,6 +13,7 @@
   "permission_mode": "",
   "auto_mode_environment": [],
   "pr_gate": {"enabled": true, "branches": ["main", "master", "production"], "repos": "*", "reviewers": [], "trust_codex_bot": false, "allow_single_on_unavailable": false, "required_reviews": 2, "test_commands": {}},
+  "advice": {"gemini_fallback": false},
   "routing": {"claude_week_limit_pct": 80},
   "codex": {"models": {}, "pin_memories_off": false}
 }

@@ -22,12 +22,13 @@ class Usage(unittest.TestCase):
         os.makedirs(self.bin)
         self.codex = os.path.join(self.dir, 'codex')
 
-    def fake_claude(self, week):
+    def fake_claude(self, week, signed_in=True):
         reply = os.path.join(self.dir, 'reply.json')
         with open(reply, 'w') as fh:
-            json.dump({'result': USAGE % week}, fh)
+            json.dump({'result': USAGE % week if week is not None else 'Current session: 3% used'}, fh)
         with open(os.path.join(self.bin, 'claude'), 'w') as fh:
-            fh.write('#!/bin/sh\ncat "%s"\n' % reply)
+            fh.write('#!/bin/sh\nif [ "$1" = auth ]; then echo \'%s\'; else cat "%s"; fi\n'
+                     % (json.dumps({'loggedIn': signed_in}), reply))
         os.chmod(os.path.join(self.bin, 'claude'), 0o755)
 
     def rollout(self, used):
@@ -59,7 +60,7 @@ class Usage(unittest.TestCase):
     def test_below_the_limit_stays_and_both_high_stops(self):
         self.fake_claude(40)
         self.rollout(90.0)
-        self.assertIn('stay on Claude', self.run_usage(None, '--json')['route'])
+        self.assertIn('start on signed-in Claude', self.run_usage(None, '--json')['route'])
         self.fake_claude(85)
         route = self.run_usage(None, '--json')['route']
         self.assertIn('both past 80%', route)
@@ -67,11 +68,12 @@ class Usage(unittest.TestCase):
 
     def test_threshold_comes_from_config(self):
         self.fake_claude(60)
-        self.rollout(1.0)
-        self.assertIn('stay on Claude', self.run_usage(None, '--json')['route'])
+        self.rollout(75.0)
+        self.assertEqual('claude', self.run_usage(None, '--json')['builds'])
+        self.rollout(25.0)
         got = self.run_usage({'routing': {'claude_week_limit_pct': 50}}, '--json')
         self.assertIn('go to Codex', got['route'])
-        self.assertIn('past 50%', got['route'])
+        self.assertEqual(got['builds'], 'codex')
         self.assertEqual(got['limit_pct'], 50)
 
     def test_unusable_threshold_falls_back_to_80(self):
@@ -94,15 +96,27 @@ class Usage(unittest.TestCase):
         self.assertIn('unknown', got['route'])
 
     def test_claude_without_a_weekly_figure_is_named(self):
-        reply = os.path.join(self.dir, 'reply.json')
-        with open(reply, 'w') as fh:
-            json.dump({'result': 'Current session: 3% used'}, fh)
-        with open(os.path.join(self.bin, 'claude'), 'w') as fh:
-            fh.write('#!/bin/sh\ncat "%s"\n' % reply)
-        os.chmod(os.path.join(self.bin, 'claude'), 0o755)
+        self.fake_claude(None)
         got = self.run_usage(None, '--json')
         self.assertIn('no weekly figure', got['claude']['error'])
         self.assertIn('unknown', got['route'])
+
+    def test_codex_is_default_until_claude_has_fifteen_points_more_headroom(self):
+        self.rollout(50)
+        self.fake_claude(36)
+        self.assertEqual(self.run_usage(None, '--json')['builds'], 'codex')
+        self.fake_claude(35)
+        self.assertEqual(self.run_usage(None, '--json')['builds'], 'claude')
+
+    def test_signed_out_claude_cannot_take_a_lane(self):
+        self.fake_claude(10, signed_in=False)
+        self.rollout(80)
+        got = self.run_usage(None, '--json')
+        self.assertIsNone(got['builds'])
+        self.assertEqual(got['claude']['source'], 'claude auth status')
+        self.assertNotIn('week', got['claude'])
+        self.rollout(20)
+        self.assertEqual(self.run_usage(None, '--json')['builds'], 'codex')
 
     def test_text_output_has_three_lines(self):
         self.fake_claude(94)

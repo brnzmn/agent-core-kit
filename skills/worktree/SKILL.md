@@ -16,7 +16,7 @@ argument-hint: "new <repo> <name> | list <repo> | retire <path> | move <old> <ne
 2. `git -C <repo> worktree add <projects>/<repo>-wt/<name> -b <branch> <base>`
 3. Claude Code and Codex may show a one-time trust prompt for the new folder; the user accepts it.
 4. If this worktree is a lane (a separate session or tool works in it), mark it: `bash {{KIT}}/bin/lane.sh <path> <claude|codex>`. The other tool's guard then refuses commits there. A Codex lane lives at `<projects>/<repo>-wt/codex-<name>`. Don't add lane files to existing worktrees.
-5. Which tool takes a new implementation lane: Claude, unless `python3 {{KIT}}/bin/usage.py` says Claude's week is past the routing threshold, then Codex.
+5. Run `python3 {{KIT}}/bin/usage.py` before assigning a new implementation lane. Codex is the default and Claude needs confirmed sign-in and sufficient headroom.
 6. Install dependencies there only if the task needs them. Report the path and branch.
 
 ## list

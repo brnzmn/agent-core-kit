@@ -74,6 +74,7 @@ DEFAULTS = {
     'pr_gate': {'enabled': True, 'branches': ['main', 'master', 'production'], 'repos': '*', 'reviewers': [],
                 'trust_codex_bot': False, 'allow_single_on_unavailable': False, 'test_commands': {},
                 'required_reviews': 2},
+    'advice': {'gemini_fallback': False},
     'routing': {'claude_week_limit_pct': 80},
     'codex': {'models': {}, 'pin_memories_off': False},
 }
