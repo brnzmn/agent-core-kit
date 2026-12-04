@@ -21,6 +21,34 @@ META = {'number': 7, 'baseRefName': 'master', 'headRefOid': HEAD, 'baseRefOid': 
 CMD = ['python3', '-m', 'unittest', 'discover', '-s', 'tests']
 
 
+# Claude Code 2.1.331 exits 1 with these result fields when its OAuth refresh fails before an API request.
+OAUTH_EXPIRED = 'Failed to authenticate: OAuth session expired and could not be refreshed'
+REAL_EXPIRED_OAUTH = json.dumps({
+    'type': 'result', 'subtype': 'success', 'is_error': True, 'terminal_reason': 'api_error',
+    'api_error_status': None, 'result': OAUTH_EXPIRED,
+})
+NODE_TAP = """TAP version 13
+# Subtest: group
+    ok 1 - runs
+    ok 2 - skipped # SKIP
+    ok 3 - later # TODO
+    1..3
+ok 1 - group
+# Subtest: parent
+    ok 1 - child
+    1..1
+ok 2 - parent
+1..2
+# tests 5
+# suites 1
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 1
+# todo 1
+# duration_ms 128.808958
+"""
+
 # Sanitized CLI result shapes. subtype may be success even on a provider error.
 REAL_AUTH_401 = '{"terminal_reason": "api_error", "is_error": true, "subtype": "success", "api_error_status": 401, "api_error_origin": "first_party", "result": "Invalid API key \\u00b7 Fix external API key", "type": "result", "session_id": "fixture-session"}'
 REAL_MODEL_404 = '{"terminal_reason": "api_error", "is_error": true, "subtype": "success", "api_error_status": 404, "result": "There\'s an issue with the selected model (claude-nonexistent-9). It may not exist or you may not have access to it. Run --model to pick a different model.", "type": "result", "session_id": "fixture-session"}'
@@ -28,6 +56,17 @@ REAL_OK = '{"terminal_reason": "completed", "is_error": false, "subtype": "succe
 
 def completed(code=0, out='', err=''):
     return subprocess.CompletedProcess([], code, out, err)
+
+
+def codex_envelope(verdict='approve', summary='Reviewed the complete diff.', findings=None):
+    result = {'verdict': verdict, 'summary': summary, 'findings': findings or [], 'next_steps': []}
+    return {'codex': {'status': 0, 'stdout': json.dumps(result), 'error': None},
+            'result': result, 'parseError': None}
+
+
+def codex_finding(severity):
+    return {'severity': severity, 'title': 'Affected user action', 'body': 'Steps to trigger the defect',
+            'file': 'file.py', 'line_start': 1, 'line_end': 2, 'confidence': .95, 'recommendation': 'Fix the action'}
 
 
 class ProviderResults(unittest.TestCase):
@@ -105,10 +144,45 @@ class ProviderResults(unittest.TestCase):
                 patch.object(runner, 'sh', side_effect=[completed(code, out, err), completed()]):
             return runner.codex_review('origin/main', adversarial)
 
-    def test_completed_native_review_passes_or_blocks(self):
-        self.assertEqual(self.codex(data={'codex': {'status': 0, 'stdout': 'No actionable findings.'}}).verdict, 'PASS')
+    def test_completed_structured_review_passes_or_blocks(self):
+        self.assertEqual(self.codex(data=codex_envelope()).verdict, 'PASS')
+        self.assertEqual(self.codex(data=codex_envelope(findings=[codex_finding('medium')])).verdict, 'PASS')
+        self.assertEqual(self.codex(data=codex_envelope(findings=[codex_finding('high')])).verdict, 'BLOCK')
+        self.assertEqual(self.codex(data=codex_envelope('needs-attention')).verdict, 'BLOCK')
         self.assertEqual(self.codex(data={'codex': {'status': 0, 'stdout': '[P1] Unsafe deletion'}}).verdict, 'BLOCK')
         self.assertEqual(self.codex(data={'codex': {'status': 0, 'stdout': 'VERDICT: BLOCK'}}).verdict, 'BLOCK')
+
+    def test_codex_success_exit_without_a_structured_approval_is_incomplete(self):
+        for text in ('No findings.', 'I could not complete this review.', '{"verdict":"approve",'):
+            with self.subTest(text=text):
+                result = self.codex(data={'codex': {'status': 0, 'stdout': text}})
+                self.assertEqual((result.verdict, result.unavailable), (None, None))
+        for data in (codex_envelope('incomplete'), codex_envelope(summary='I could not complete this review.'),
+                     codex_envelope(findings=[{'severity': 'medium'}])):
+            with self.subTest(data=data):
+                self.assertIsNone(self.codex(data=data).verdict)
+
+    def test_codex_positive_verdict_requires_matching_complete_output_and_no_provider_error(self):
+        for failure in ('parseError', 'stdout', 'error'):
+            with self.subTest(failure=failure):
+                data = codex_envelope()
+                if failure == 'parseError':
+                    data[failure] = 'truncated response'
+                else:
+                    data['codex'][failure] = 'provider diagnostic'
+                self.assertIsNone(self.codex(data=data).verdict)
+
+    def test_failed_or_malformed_codex_blocker_cannot_become_approval_or_outage(self):
+        for text in ('{"verdict":"needs-attention",', '{"findings":[{"severity":"critical",',
+                     'Review finished.\nVERDICT: BLOCK'):
+            for adversarial in (False, True):
+                with self.subTest(text=text, adversarial=adversarial):
+                    data = codex_envelope()
+                    data['codex']['stdout'] = text
+                    result = self.codex(1, data=data, adversarial=adversarial)
+                    self.assertEqual((result.verdict, result.unavailable), ('BLOCK', None))
+        result = self.codex(data={'codex': None, 'result': {'verdict': 'needs-attention'}})
+        self.assertEqual((result.verdict, result.unavailable), ('BLOCK', None))
 
     def test_failed_codex_cannot_pass_based_on_nonempty_text(self):
         for code, status in ((1, 0), (0, 1), (0, None), (0, False)):
@@ -137,8 +211,9 @@ class ProviderResults(unittest.TestCase):
 
     def test_adversarial_requires_a_valid_structured_verdict(self):
         self.assertIsNone(self.codex(data={'codex': {'status': 0, 'stdout': 'okay'}}, adversarial=True).verdict)
-        data = {'codex': {'status': 0, 'stdout': 'okay'}, 'result': {'verdict': 'approve'}}
-        self.assertEqual(self.codex(data=data, adversarial=True).verdict, 'PASS')
+        self.assertEqual(self.codex(data=codex_envelope(), adversarial=True).verdict, 'PASS')
+        data = codex_envelope(summary='Reviewed.\nVERDICT: BLOCK')
+        self.assertEqual(self.codex(data=data, adversarial=True).verdict, 'BLOCK')
 
     def test_codex_quota_failure_is_available_for_fallback(self):
         result = self.codex(1, {'codex': {'status': 1, 'error': {'codexErrorInfo': 'usageLimitExceeded'}}})
@@ -246,6 +321,11 @@ class ProviderResults(unittest.TestCase):
             result = runner.claude_review('origin/main')
             self.assertEqual(result.verdict, 'PASS')
             self.assertIsNone(result.unavailable)
+
+    def test_successful_wrapper_exit_requires_a_terminal_verdict(self):
+        for text in ('Prose only', 'VERDICT: PASS\nThe review was interrupted', 'VERDICT: BLOCK'):
+            with self.subTest(text=text), patch.object(runner, 'sh', return_value=completed(0, text)):
+                self.assertNotEqual(runner.claude_review('origin/main').verdict, 'PASS')
 
 
 class CommentRedaction(unittest.TestCase):
@@ -386,6 +466,23 @@ class ClaudeTypedOutage(unittest.TestCase):
         self.assertEqual(result.unavailable, 'auth')
         self.assertIsNone(result.verdict)
         self.assertIn('Invalid API key', result.text)
+
+    def test_expired_oauth_is_auth_only_on_a_failed_provider_result(self):
+        for status, reason in ((4, 'auth'), (3, None), (124, None)):
+            with self.subTest(status=status):
+                result = self.review(typed_line(REAL_EXPIRED_OAUTH), OAUTH_EXPIRED, code=status)
+                self.assertEqual(result, runner.Review(None, OAUTH_EXPIRED, reason))
+        self.assertEqual(self.review('', OAUTH_EXPIRED).unavailable, 'auth')
+
+    def test_expired_oauth_does_not_match_failed_review_prose(self):
+        for text in ('The handler prints ' + OAUTH_EXPIRED, OAUTH_EXPIRED + '\nVERDICT: PASS',
+                     OAUTH_EXPIRED + '\nSuggested review copy: please log in.'):
+            with self.subTest(text=text):
+                self.assertEqual(self.review('', text), runner.Review(None, text))
+                typed = typed_line(REAL_EXPIRED_OAUTH, result=text)
+                self.assertEqual(self.review(typed, text), runner.Review(None, text))
+        line = typed_line(REAL_EXPIRED_OAUTH, api_error_status='401')
+        self.assertEqual(self.review(line, OAUTH_EXPIRED), runner.Review(None, OAUTH_EXPIRED))
 
     def test_status_maps_to_outage_kind(self):
         cases = {429: 'quota', 401: 'auth', 403: None, 500: 'service', 502: 'service', 503: 'service',
@@ -535,6 +632,22 @@ class ClaudeJsonWrapper(unittest.TestCase):
     def test_success_json_without_a_verdict_is_no_verdict(self):
         self.assertEqual(self.run_script(self.success('No verdict line here.')).returncode, 3)
 
+    def test_incomplete_or_malformed_success_cannot_pass(self):
+        review = 'Fine.\nVERDICT: PASS'
+        cases = (
+            json.dumps({'result': review}),
+            json.dumps(dict(json.loads(REAL_OK), result=review, terminal_reason='max_turns')),
+            '{"result":"truncated\nVERDICT: PASS\n',
+            self.success(review + '\nReview interrupted'),
+            self.success('VERDICT: PASS\n' + review),
+        )
+        for stdout in cases:
+            with self.subTest(stdout=stdout[-80:]):
+                out = self.run_script(stdout)
+                self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
+        out = self.run_script('Plain output\n', stderr='VERDICT: PASS\n')
+        self.assertEqual(out.returncode, 3, out.stdout + out.stderr)
+
     def test_successful_review_mentioning_quota_is_not_a_failure(self):
         out = self.run_script(self.success("Handle the rate_limit_error path.\nVERDICT: PASS"))
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
@@ -567,7 +680,7 @@ class ClaudeJsonWrapper(unittest.TestCase):
         self.assertEqual(self.run_script(self.success('Fine.\nVERDICT: PASS'), cli_exit=1).returncode, 4)
 
     def test_script_output_classifies_end_to_end(self):
-        for raw, reason in ((REAL_AUTH_401, 'auth'), (REAL_MODEL_404, None),
+        for raw, reason in ((REAL_AUTH_401, 'auth'), (REAL_EXPIRED_OAUTH, 'auth'), (REAL_MODEL_404, None),
                             (json.dumps(dict(json.loads(REAL_AUTH_401), api_error_status=429)), 'quota'),
                             (json.dumps(dict(json.loads(REAL_AUTH_401), api_error_status=529)), 'service')):
             with self.subTest(reason=reason, raw=raw[-120:]):
@@ -702,6 +815,43 @@ class TestExecution(unittest.TestCase):
         for text in ('=== 17 passed in 1.2s ===', 'Tests: 9 passed, 9 total', ' Tests  13 passed (13)'):
             with self.subTest(text=text):
                 self.assertGreater(runner.test_count(text), 0)
+
+    def test_completed_node_tap_counts_only_passing_tests(self):
+        output = '> node --test --test-reporter=tap\n' + NODE_TAP + '\n> npm run build\nBuild complete\n'
+        self.assertEqual(runner.test_count(output), 3)
+        failed_todo = NODE_TAP.replace('ok 3 - later # TODO', 'not ok 3 - later # TODO')
+        self.assertEqual(runner.test_count(failed_todo), 3)
+
+    def test_passing_node_tap_cannot_hide_a_failed_or_interrupted_unittest_run(self):
+        ran = 'Ran 4 tests in 0.1s\n'
+        self.assertEqual(runner.test_count(ran + '\nFAILED (failures=1)\n' + NODE_TAP), 0)
+        self.assertEqual(runner.test_count(NODE_TAP + '\n' + ran), 0)
+        self.assertEqual(runner.test_count(ran + '\nOK\n' + NODE_TAP), 3)
+
+    def test_node_tap_must_complete_and_report_consistent_passing_counts(self):
+        cases = (
+            NODE_TAP.replace('# pass 3', '# pass 0').replace('# skipped 1', '# skipped 4'),
+            NODE_TAP.replace('# pass 3', '# pass 2').replace('# fail 0', '# fail 1'),
+            NODE_TAP.replace('# pass 3', '# pass 2').replace('# cancelled 0', '# cancelled 1'),
+            NODE_TAP.replace('# tests 5', '# tests 6'),
+            NODE_TAP.replace('1..2', '1..3'),
+            NODE_TAP.replace('ok 2 - parent\n', ''),
+            NODE_TAP.replace('ok 2 - parent', 'not ok 2 - parent'),
+            NODE_TAP.replace('# duration_ms 128.808958', 'Tests: 9 passed, 9 total'),
+            NODE_TAP.replace('TAP version 13\n', ''),
+            NODE_TAP + NODE_TAP,
+            'TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n'
+            '# skipped 0\n# todo 0\n# duration_ms 1.0\n',
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                self.assertEqual(runner.test_count(text), 0)
+
+    def test_passing_node_tap_summary_requires_successful_command_exit(self):
+        command = [sys.executable, '-c', 'print(%r); raise SystemExit(1)' % NODE_TAP]
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = runner.run_tests(command, 'owner/another-repo', HEAD)
+        self.assertEqual(result, {'status': 'FAIL', 'count': 3, 'command': command, 'exit_code': 1})
 
     def test_snapshot_is_the_only_host_mount_in_an_offline_worker(self):
         command = runner.review_worker.worker_args(['docker'], Path('/scratch/objects.git'), HEAD,

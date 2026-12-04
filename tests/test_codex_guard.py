@@ -37,6 +37,13 @@ def patch(body, cwd):
 
 
 class Rules(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='akit-prefix-rules-')
+        self.addCleanup(scratch.cleanup)
+        old_cwd = guard.STATE['cwd']
+        guard.STATE['cwd'] = scratch.name
+        self.addCleanup(guard.STATE.update, cwd=old_cwd)
+
     def test_every_rule_expansion_is_denied_by_the_hook(self):
         for pattern, key in guard.CODEX_RULES:
             options = [p if isinstance(p, list) else [p] for p in pattern]

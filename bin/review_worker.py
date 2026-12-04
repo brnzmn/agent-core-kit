@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import uuid
 
-IMAGE = 'agent-core-review-tests:1'
+IMAGE = 'agent-core-review-tests:2'
 BOOT = '''set -eu
 mkdir -p "$HOME" /work/repo
 git -C /work/repo init -q
