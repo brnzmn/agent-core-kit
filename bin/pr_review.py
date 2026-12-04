@@ -494,13 +494,12 @@ def node_tap_count(text):
 
 def test_count(text):
     """Recognize completed unittest, pytest, Jest/Vitest and Node TAP reports."""
-    tap = node_tap_count(text)
-    if tap is not None:
-        return tap
     summaries = re.findall(r'^Ran (\d+) tests? in [^\n]*\n(?:[ \t]*\n)?'
                            r'(OK|FAILED)(?: \(([^)\n]*)\))?[ \t]*$', text, re.M)
+    if len(re.findall(r'^Ran \d+ tests? in ', text, re.M)) != len(summaries):
+        return 0  # an interrupted unittest summary invalidates the run even alongside another report
+    counts = []
     if summaries:
-        counts = []
         for total, outcome, details in summaries:
             if outcome != 'OK':
                 return 0
@@ -512,10 +511,11 @@ def test_count(text):
                         return 0
                     excluded += int(value)
             counts.append(max(0, int(total) - excluded))
+    tap = node_tap_count(text)
+    if tap is not None:
+        return tap
+    if summaries:
         return sum(counts)
-    if re.search(r'^Ran \d+ tests? in ', text, re.M):
-        return 0  # an interrupted unittest summary does not establish completed tests
-    counts = []
     for pattern in (r'^[= \t]*(\d+) passed(?:, \d+ (?:skipped|deselected|xfailed|warnings?))* in [\d.]+s(?: \(\d+:\d{2}(?::\d{2})?\))?[= \t]*$',
                     r'^[ \t]*Tests:[ \t]+(?:\d+ skipped, )?(\d+) passed, \d+ total[ \t]*$',
                     r'^[ \t]*Tests[ \t]+(\d+) passed(?: \| \d+ skipped)? \(\d+\)[ \t]*$'):

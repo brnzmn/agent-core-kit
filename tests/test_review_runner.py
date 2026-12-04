@@ -822,6 +822,12 @@ class TestExecution(unittest.TestCase):
         failed_todo = NODE_TAP.replace('ok 3 - later # TODO', 'not ok 3 - later # TODO')
         self.assertEqual(runner.test_count(failed_todo), 3)
 
+    def test_passing_node_tap_cannot_hide_a_failed_or_interrupted_unittest_run(self):
+        ran = 'Ran 4 tests in 0.1s\n'
+        self.assertEqual(runner.test_count(ran + '\nFAILED (failures=1)\n' + NODE_TAP), 0)
+        self.assertEqual(runner.test_count(NODE_TAP + '\n' + ran), 0)
+        self.assertEqual(runner.test_count(ran + '\nOK\n' + NODE_TAP), 3)
+
     def test_node_tap_must_complete_and_report_consistent_passing_counts(self):
         cases = (
             NODE_TAP.replace('# pass 3', '# pass 0').replace('# skipped 1', '# skipped 4'),

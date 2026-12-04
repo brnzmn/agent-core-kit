@@ -152,7 +152,7 @@ and posts the actual exit code and positive test count. It checks clean source a
 publishing. The gate checks the author, exact head, base branch, base commit and configured command. A change to the
 base branch's tip aborts an in-flight automatic run and invalidates its completed result, even if the PR head is
 unchanged. Run `auto` again against the current base. Supported test summaries are
-unittest, pytest and Jest/Vitest; no positive test count means no passing evidence. Existing personal configs stay
+unittest, pytest, Jest/Vitest and Node TAP; no positive test count means no passing evidence. Existing personal configs stay
 unchanged during updates; use `/setup` or edit `local/config.json` to opt in and configure test commands.
 
 Fallback test commands must work offline without embedded credentials. Credential-like assignments and key,
