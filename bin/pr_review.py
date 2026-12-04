@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Review a PR's head with Codex or Claude and post the verdict as a PR comment, for the merge gate in guard.py.
 
-  pr_review.py <pr> codex [--adversarial]   Codex's review through the vendored plugin (read-only sandbox)
+  pr_review.py <pr> codex [--adversarial]   Codex's structured review through the vendored plugin (read-only sandbox)
   pr_review.py <pr> claude                  Claude Opus, read-only (bin/claude-review.sh)
   pr_review.py <pr> auto                    both; one unavailable needs the other PASS and passing full tests
                                             (pr_gate.required_reviews 1: only the vendor that did not write the PR,
@@ -11,8 +11,9 @@
 
 <pr> is anything `gh pr view` accepts: a number, a URL or a branch. Run it from a checkout of the PR head, with gh
 signed in. The comment starts "## Codex review", "## Codex adversarial review" or "## Claude review", names the head
-commit, and ends with VERDICT: PASS or VERDICT: BLOCK; a new commit needs a new review. Codex blocks on any P0 or P1
-finding (the adversarial review blocks on a needs-attention verdict). Claude blocks when its own last line says so.
+commit, and ends with VERDICT: PASS or VERDICT: BLOCK; a new commit needs a new review. Codex passes only with
+a completed structured approval. A P0/P1 finding or needs-attention verdict blocks. Claude requires a terminal
+verdict.
 Anything in the review text that looks like a secret (tokens, keys, private key blocks, a value after token/secret/
 password/key =) is replaced by [REDACTED] before it is posted or printed, and the count is printed.
 Exit 0 pass, 1 block, 3 incomplete. Auto records the configured full test result; only passing tests can satisfy fallback.
@@ -85,6 +86,13 @@ class Review(NamedTuple):
 
 
 SHORT_DIAGNOSTIC = 500  # longer output is a partial review, not a legacy CLI diagnostic
+CLAUDE_EXPIRED_OAUTH = 'Failed to authenticate: OAuth session expired and could not be refreshed'
+CODEX_STANDARD_FOCUS = (
+    'Perform a standard PR review of the entire committed change. The blocking threshold is P0/P1 '
+    '(critical/high severity). Use needs-attention for those findings. Report medium/low findings '
+    'for follow-up and use approve if the review is complete and has no critical/high findings. '
+    'Use incomplete if you could not finish reviewing the whole change.'
+)
 
 
 def unavailable_reason(text):
@@ -109,6 +117,13 @@ def typed_claude_failure(stderr):
         if isinstance(data, dict) and data.get('type') == 'result' and 'terminal_reason' in data:
             return data
     return None
+
+
+def claude_diagnostic_reason(message):
+    """The CLI's expired OAuth diagnostic must be the whole message, even in a short failed run."""
+    if CLAUDE_EXPIRED_OAUTH in message:
+        return 'auth' if message == CLAUDE_EXPIRED_OAUTH else None
+    return unavailable_reason(message)
 
 
 def claude_typed_reason(failure):
@@ -160,6 +175,50 @@ def claude_error_reason(stderr):
     return codex_error_reason(error.get('error')) if isinstance(error, dict) and error.get('type') == 'error' else None
 
 
+def codex_blocking_result(found, text):
+    """Keep an admitted blocker even when the response is partial or contradicts itself."""
+    if has_blocking_output(text) or re.search(
+            r'(?<!\\)"(?:verdict"\s*:\s*"needs-attention|severity"\s*:\s*"(?:critical|high))"', text):
+        return True
+    if not isinstance(found, dict):
+        return False
+    findings = found.get('findings')
+    return (found.get('verdict') == 'needs-attention' or has_blocking_output(str(found.get('summary') or ''))
+            or isinstance(findings, list) and any(
+                isinstance(finding, dict) and finding.get('severity') in ('critical', 'high')
+                for finding in findings))
+
+
+def valid_codex_finding(finding):
+    if not isinstance(finding, dict) or set(finding) != {
+            'severity', 'title', 'body', 'file', 'line_start', 'line_end', 'confidence', 'recommendation'}:
+        return False
+    return (finding['severity'] in ('critical', 'high', 'medium', 'low')
+            and all(isinstance(finding[key], str) and finding[key].strip() for key in ('title', 'body', 'file'))
+            and isinstance(finding['recommendation'], str)
+            and type(finding['line_start']) is int and type(finding['line_end']) is int
+            and 0 < finding['line_start'] <= finding['line_end']
+            and type(finding['confidence']) in (int, float) and 0 <= finding['confidence'] <= 1)
+
+
+def codex_approved(found, text):
+    if not isinstance(found, dict) or set(found) != {'verdict', 'summary', 'findings', 'next_steps'}:
+        return False
+    summary = found['summary']
+    if (found['verdict'] != 'approve' or not isinstance(summary, str) or not summary.strip()
+            or not isinstance(found['findings'], list) or not all(map(valid_codex_finding, found['findings']))
+            or not isinstance(found['next_steps'], list)
+            or not all(isinstance(step, str) and step.strip() for step in found['next_steps'])):
+        return False
+    if re.search(r"\b(?:(?:could not|couldn['’]t|unable to|did not) (?:complete|finish|perform) "
+                 r"(?:(?:this|the|a|an|full) )*review|review (?:is|was) incomplete)\b", summary, re.I):
+        return False
+    try:
+        return json.loads(text) == found
+    except ValueError:
+        return False
+
+
 def codex_review(base, adversarial):
     """PASS needs successful completion; partial blocking findings still produce a durable BLOCK."""
     companion = os.path.join(PLUGIN, 'codex-companion.mjs')
@@ -168,7 +227,9 @@ def codex_review(base, adversarial):
     for tool in ('node', 'codex'):
         if not shutil.which(tool):
             return Review(None, '%s CLI not found on PATH' % tool, 'missing_cli' if tool == 'codex' else None)
-    cmd = ['node', companion, 'adversarial-review' if adversarial else 'review', '--wait', '--json', '--base', base]
+    cmd = ['node', companion, 'adversarial-review', '--wait', '--json', '--base', base]
+    if not adversarial:
+        cmd += [CODEX_STANDARD_FOCUS]
     try:
         out = sh(cmd, timeout=1800, stdin=subprocess.DEVNULL)
     finally:
@@ -178,34 +239,36 @@ def codex_review(base, adversarial):
         data = json.loads(out.stdout)
     except ValueError:
         text = (out.stdout + '\n' + out.stderr).strip()
-        if has_blocking_output(text):
+        if codex_blocking_result(None, text):
             return Review('BLOCK', 'Interrupted Codex review contains blocking findings:\n' + text)
         return Review(None, diagnostic(text))
     if not isinstance(data, dict) or not isinstance(data.get('codex'), dict):
+        if codex_blocking_result(data, out.stdout + '\n' + out.stderr):
+            return Review('BLOCK', 'Malformed Codex review contains blocking findings:\n' + out.stdout)
         return Review(None, diagnostic(json.dumps(data), tail=False))
     provider = data['codex']
     raw_text = provider.get('stdout')
     text = raw_text.strip() if isinstance(raw_text, str) else ''
+    found = data.get('result')
     status = provider.get('status')
-    if out.returncode != 0 or type(status) is not int or status != 0:
-        structured = provider.get('error')
-        error = str(provider.get('stderr') or out.stderr or '').strip()
-        if isinstance(structured, dict):
-            error = (error + '\n' + json.dumps(structured, ensure_ascii=False)).strip()
+    structured = provider.get('error')
+    error = str(provider.get('stderr') or out.stderr or '').strip()
+    if isinstance(structured, dict):
+        error = (error + '\n' + json.dumps(structured, ensure_ascii=False)).strip()
+    complete = out.returncode == 0 and type(status) is int and status == 0 and structured is None
+    if codex_blocking_result(found, text + '\n' + error):
+        evidence = text or (json.dumps(found, indent=1) if isinstance(found, dict) else '')
+        if not complete:
+            evidence = 'Interrupted Codex review contains blocking findings:\n' + evidence + '\n' + error
+        return Review('BLOCK', evidence.strip() or error)
+    if not complete:
         reason = None
-        if has_blocking_output(text + '\n' + error):
-            return Review('BLOCK', 'Interrupted Codex review contains blocking findings:\n' + text + '\n' + error)
         if type(status) is int and status != 0 and out.returncode != 124:
             reason = codex_error_reason(structured)
         return Review(None, diagnostic(error or text), reason)
-    found = data.get('result')
-    if adversarial:
-        if not isinstance(found, dict) or found.get('verdict') not in ('approve', 'needs-attention'):
-            return Review(None, 'Codex returned no valid structured review verdict')
-        return Review('PASS' if found['verdict'] == 'approve' else 'BLOCK', text or json.dumps(found, indent=1))
-    if not text:
-        return Review(None, 'Codex completed without review text')
-    return Review('BLOCK' if has_blocking_output(text) else 'PASS', text)
+    if data.get('parseError') is None and codex_approved(found, text):
+        return Review('PASS', json.dumps(found, indent=1, ensure_ascii=False))
+    return Review(None, diagnostic('Codex returned no valid structured approval.\n' + (text or error), tail=False))
 
 
 def claude_review(base):
@@ -215,6 +278,8 @@ def claude_review(base):
              stdin=subprocess.DEVNULL)
     text = re.sub(r'(?:^|\n)\(saved to [^\n]*\)\s*$', '', out.stdout.strip()).strip()
     verdict = {0: 'PASS', 1: 'BLOCK'}.get(out.returncode)
+    if verdict and text.rsplit('\n', 1)[-1] != 'VERDICT: ' + verdict:
+        verdict = None
     if verdict is None and has_blocking_output(text + '\n' + out.stderr):
         return Review('BLOCK', 'Interrupted Claude review contains blocking findings:\n' + text + '\n' + out.stderr)
     # A successful review mentioning a quota or outage is still an actual review, and so is a long partial one:
@@ -230,15 +295,15 @@ def claude_review(base):
             # Budget, turn and completed results stay final, and only a short message counts (stdout holds the
             # full result; the typed line's copy is cut at 500 characters).
             message = text or str(typed.get('result') or '')
-            if (reason is None and typed.get('is_error') is True and type(typed.get('api_error_status')) is not int
+            if (reason is None and typed.get('is_error') is True and typed.get('api_error_status') is None
                     and typed.get('terminal_reason') in (None, '', 'api_error') and len(message) <= SHORT_DIAGNOSTIC):
-                reason = unavailable_reason(message)
+                reason = claude_diagnostic_reason(message)
         else:
             # Older typed stderr errors count at any length; only the prose fallback is capped, so a long partial
             # review or JSON model prose is never read as a diagnostic.
             reason = claude_error_reason(out.stderr) if not text else None
             if reason is None and len(diag) <= SHORT_DIAGNOSTIC and not diag.startswith(('{', '[')):
-                reason = unavailable_reason(diag)  # older CLI: short plain diagnostic
+                reason = claude_diagnostic_reason(diag)  # older CLI: short plain diagnostic
     if verdict is not None:
         text = re.sub(r'\nVERDICT: (PASS|BLOCK)\s*$', '', text)
     return Review(verdict, text or diagnostic(out.stderr.strip()), reason)
@@ -400,8 +465,38 @@ def post_availability(pr, expected, record, detail):
     post_record(pr, expected, EVIDENCE_TITLE, EVIDENCE_MARK, record, detail)
 
 
+NODE_TAP_HEADER = re.compile(r'^TAP version 13$', re.M)
+NODE_TAP_SUMMARY = re.compile(
+    r'^1\.\.([0-9]+)\n# tests ([0-9]+)\n# suites ([0-9]+)\n# pass ([0-9]+)\n# fail ([0-9]+)\n'
+    r'# cancelled ([0-9]+)\n# skipped ([0-9]+)\n# todo ([0-9]+)\n# duration_ms [0-9]+(?:\.[0-9]+)?$', re.M)
+
+
+def node_tap_count(text):
+    """Count only Node TAP passes. The plan counts top-level entries, including suites."""
+    header = NODE_TAP_HEADER.search(text)
+    if not header:
+        return None
+    report = text[header.end():]
+    summaries = list(NODE_TAP_SUMMARY.finditer(report))
+    if NODE_TAP_HEADER.search(report) or len(summaries) != 1:
+        return 0
+    summary = summaries[0]
+    plan, tests, suites, passed, failed, cancelled, skipped, todo = map(int, summary.groups())
+    body = report[:summary.start()]
+    entries = re.findall(r'^(?:not )?ok ([0-9]+)(?: - |$)', body, re.M)
+    unreported_failure = re.search(r'^[ \t]*not ok [0-9]+\b(?![^\n]*[ \t]# TODO(?:[ \t]|$))', body, re.M)
+    if (failed or cancelled or not passed or tests != passed + skipped + todo
+            or unreported_failure or not 0 < plan <= tests + suites or len(entries) != plan
+            or any(int(number) != index for index, number in enumerate(entries, 1))):
+        return 0
+    return passed
+
+
 def test_count(text):
-    """Recognize completed unittest, pytest and Jest/Vitest summaries; no count means no passing evidence."""
+    """Recognize completed unittest, pytest, Jest/Vitest and Node TAP reports."""
+    tap = node_tap_count(text)
+    if tap is not None:
+        return tap
     summaries = re.findall(r'^Ran (\d+) tests? in [^\n]*\n(?:[ \t]*\n)?'
                            r'(OK|FAILED)(?: \(([^)\n]*)\))?[ \t]*$', text, re.M)
     if summaries:

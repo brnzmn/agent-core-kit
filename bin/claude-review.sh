@@ -29,17 +29,22 @@ env -u CLAUDECODE claude -p "$ASK" --model "$MODEL" --effort high --permission-m
   --strict-mcp-config --append-system-prompt "$ROLE" --tools "" --output-format json < "$PATCH" > "$RAW" 2> "$ERRF"
 CLAUDE_STATUS=$?
 # stdout is one JSON object. Put its review text in $OUT. A provider failure (is_error, or a non-zero exit) leaves one
-# compact typed line on stderr for the merge gate. Exit 0 = review text, 10 = typed failure, 11 = stdout is not JSON.
+# compact typed line on stderr for the merge gate. Exit 0 = review text, 10 = typed failure, 11 = legacy plain text,
+# 12 = malformed JSON output or an incomplete result.
 python3 -I -c '
 import json, sys
 raw, out, status = sys.argv[1], sys.argv[2], int(sys.argv[3])
 try:
     with open(raw, encoding="utf-8") as f:
-        data = json.load(f)
+        raw_text = f.read()
 except (OSError, ValueError):
-    sys.exit(11)
-if not isinstance(data, dict):
-    sys.exit(11)
+    sys.exit(12)
+try:
+    data = json.loads(raw_text)
+except ValueError:
+    sys.exit(12 if raw_text.lstrip().startswith(("{", "[")) else 11)
+if not isinstance(data, dict) or data.get("type") != "result":
+    sys.exit(12)
 text = data.get("result")
 text = text if isinstance(text, str) else ""
 with open(out, "w", encoding="utf-8") as f:
@@ -50,16 +55,24 @@ if data.get("is_error") is True or status != 0:
     diag["result"] = text[:500]
     print(json.dumps(diag, separators=(",", ":")), file=sys.stderr)
     sys.exit(10)
+if (data.get("is_error") is not False or data.get("subtype") != "success"
+        or data.get("terminal_reason") not in (None, "completed")):
+    sys.exit(12)
 ' "$RAW" "$OUT" "$CLAUDE_STATUS"
 PARSE_STATUS=$?
 case "$PARSE_STATUS" in
   0) cat "$ERRF" >&2; cat "$OUT"; echo "(saved to $OUT)" ;;
   10) cat "$ERRF" >&2; cat "$OUT"; echo "(saved to $OUT)"; exit 4 ;;
-  11) cat "$RAW" > "$OUT"; cat "$ERRF" >&2; cat "$OUT"; echo "(saved to $OUT)"; [ "$CLAUDE_STATUS" -eq 0 ] || exit 4 ;;
+  11)
+    cat "$ERRF" >&2; awk '{ print }' "$RAW" > "$OUT"; cat "$OUT"; echo "(saved to $OUT)"
+    [ "$CLAUDE_STATUS" -eq 0 ] || exit 4
+    ;;
+  12) cat "$ERRF" >&2; cat "$OUT"; echo "(saved to $OUT)"; exit 3 ;;
   *) echo "claude-review: cannot read the claude output"; exit 3 ;;
 esac
-case "$(grep -E '^VERDICT: (PASS|BLOCK)[[:space:]]*$' "$OUT" | tail -1 | tr -d '[:space:]')" in
-  VERDICT:PASS) exit 0 ;;
-  VERDICT:BLOCK) exit 1 ;;
+case "$(awk 'NF { last = $0 } /^VERDICT: (PASS|BLOCK)[[:space:]]*$/ { count++ }
+             END { if (count == 1) print last }' "$OUT" | sed -E 's/[[:space:]]+$//')" in
+  "VERDICT: PASS") exit 0 ;;
+  "VERDICT: BLOCK") exit 1 ;;
   *) exit 3 ;;
 esac

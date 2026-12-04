@@ -13,7 +13,8 @@
       "type": "string",
       "enum": [
         "approve",
-        "needs-attention"
+        "needs-attention",
+        "incomplete"
       ]
     },
     "summary": {
