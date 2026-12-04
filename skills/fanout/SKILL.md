@@ -18,7 +18,7 @@ Delegation buys speed and keeps your context clean, and it costs tokens. Use it 
 - Review of the combined result: `reviewer` (Opus, high).
 - A unit hard enough to need Opus: keep it in the main session, or pass `model: opus` on that call.
 - Mechanical transforms over many files (renames, extraction, reformatting): a script first, Haiku second.
-- Overflow to Codex: when `python3 {{KIT}}/bin/usage.py` says Claude's week is past the routing threshold, give implementation units a Codex lane (a worktree marked with `bash {{KIT}}/bin/lane.sh <path> codex`) instead of a `worker`.
+- Cross-tool work: `python3 {{KIT}}/bin/usage.py` recommends a provider from sign-in and headroom. Give implementation units routed to Codex their own worktrees marked with `bash {{KIT}}/bin/lane.sh <path> codex`.
 
 ## 3. Brief
 Each brief stands alone: goal, scope and files, constraints (repo rules that matter, what not to touch), the exact output to return, and how to verify it. Ask for conclusions, not file dumps.

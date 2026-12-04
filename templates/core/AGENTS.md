@@ -50,8 +50,8 @@
 ## Which tool takes which job
 | Job | Tool |
 |---|---|
-| Planning, orchestration, judgment calls, work {{USER}} steers | Claude |
-| New implementation lane | Claude; Codex when `python3 {{KIT}}/bin/usage.py` says Claude's week is past the routing threshold. A lane gets its own worktree, marked with `{{KIT}}/bin/lane.sh` |
+| New tasks and implementation lanes | Codex by default. `python3 {{KIT}}/bin/usage.py` checks sign-in and weekly headroom before routing to Claude. A lane gets its own worktree, marked with `{{KIT}}/bin/lane.sh` |
+| Consequential plan, risky diff or recurring bug | `python3 {{KIT}}/bin/second.py` with `--plan FILE`, `--diff REF` or a question. Use `--to gemini` for bounded advice on supplied material. Advice cannot authorize a merge. |
 | PR into a deploy branch | `python3 {{KIT}}/bin/pr_review.py <pr> auto`; both vendors review when available, or only the one that did not write the PR when `pr_gate.required_reviews` is 1, or the configured outage fallback with one pass and passing tests; any blocking finding holds the merge |
 | Codex's own diff before it merges | Claude through `claude-review`, or the gate's configured outage fallback; unavailable is never a passing review |
 | A PR that still blocks after two review rounds | Only blocking findings are fixed during the rounds. Then fix what blocks and run `python3 {{KIT}}/bin/pr_review.py <pr> --close`: it runs the full tests, files the rest as one issue and merges. A third round runs only when {{USER}} asks for it |

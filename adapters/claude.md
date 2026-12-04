@@ -1,6 +1,8 @@
 
 ## Claude Code
 
+- For a consequential plan, risky diff or recurring bug, run `python3 {{KIT}}/bin/second.py` with `--plan FILE`, `--diff REF` or a question. Optional Gemini advice uses `--to gemini` and supplied material only.
+
 ### Models and delegation
 - The main session orchestrates on Opus at medium effort. Raise it with `/effort high` for planning, hard debugging, and merging parallel work.
 - Delegate to the cheapest agent that does the job well:

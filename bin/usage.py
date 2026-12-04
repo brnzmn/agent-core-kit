@@ -5,11 +5,11 @@
   usage.py --json    one JSON object
 
 Sources, all non-interactive, 10 seconds in total, no keychain or login prompts:
-  Claude  `claude -p /usage` (answered by the CLI itself: no model call, no cost)
+  Claude  `claude auth status --json` and the CLI's `/usage` (no model call, no cost)
   Codex   the rate_limits Codex writes into its newest session rollouts (as of its last turn)
   either  CodexBar's widget snapshot (macOS app, optional), when it is less than a day old
-A number no source gives is reported as unknown with the reason, never guessed. Routing: past
-config routing.claude_week_limit_pct (default 80) of Claude's weekly limit, new implementation lanes go to Codex.
+Unknown readings stay unknown. New lanes default to Codex. Signed-in Claude takes over if it has 15 points more
+headroom or Codex reaches the configured cap and Claude is below it or has unknown usage.
 """
 import glob
 import json
@@ -25,6 +25,7 @@ os.environ.setdefault('AGENT_CORE_DIR', CORE)
 sys.path.insert(0, os.path.join(CORE, 'claude', 'hooks'))
 import common  # noqa: E402
 
+HEADROOM_GAP = 15
 BUDGET = 9.0  # seconds for the slowest source; the whole run stays under 10
 CODEX_HOME = os.environ.get('CODEX_HOME') or os.path.join(common.HOME, '.codex')
 # Written by the optional CodexBar menu-bar app; absent on machines without it
@@ -46,23 +47,49 @@ def pct(value):
     return '%d' % value if float(value).is_integer() else '%.1f' % value
 
 
+def claude_auth(options):
+    """Return True, False or None for signed in, unavailable or unknown."""
+    try:
+        out = subprocess.run(['claude', 'auth', 'status', '--json'], timeout=BUDGET, **options)
+        status = json.loads(out.stdout)
+    except FileNotFoundError:
+        return False, 'the claude CLI is not on PATH'
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None, None
+    if isinstance(status, dict):
+        if status.get('loggedIn') is False:
+            return False, 'authentication required'
+        if status.get('loggedIn') is True and out.returncode == 0:
+            return True, None
+    return None, None
+
+
 def claude_usage():
-    src = 'claude -p /usage'
+    deadline = time.monotonic() + BUDGET
+    options = dict(capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                   cwd=common.HOME, env=dict(os.environ, CLAUDECODE=''))
+    available, error = claude_auth(options)
+    if available is False:
+        return {'source': 'claude auth status', 'available': False, 'error': error}
+    got = {'source': 'claude -p /usage', 'available': available}
     try:
         out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json', '--strict-mcp-config'],
-                             capture_output=True, text=True, timeout=BUDGET, stdin=subprocess.DEVNULL,
-                             cwd=common.HOME, env=dict(os.environ, CLAUDECODE=''))
-    except FileNotFoundError:
-        return {'source': src, 'error': 'the claude CLI is not on PATH'}
+                             timeout=max(0.0, deadline - time.monotonic()), **options)
     except subprocess.TimeoutExpired:
-        return {'source': src, 'error': 'timed out after %d s' % BUDGET}
+        return dict(got, error='timed out after %d s' % BUDGET)
     except OSError as exc:
-        return {'source': src, 'error': 'could not run claude (%s)' % exc.__class__.__name__}
+        return dict(got, error='could not run claude (%s)' % exc.__class__.__name__)
+    if re.search(r'not (?:logged|signed) in|please (?:run /login|log in|sign in)|'
+                 r'authentication_error|invalid_api_key|failed to authenticate: OAuth session expired',
+                 out.stdout + '\n' + out.stderr, re.I):
+        return dict(got, available=False, error='authentication required')
     try:
-        text = json.loads(out.stdout).get('result') or ''
-    except (ValueError, AttributeError):
-        return {'source': src, 'error': 'claude did not return usage text (signed out, or a CLI without /usage?)'}
-    got = {'source': src}
+        reply = json.loads(out.stdout)
+    except ValueError:
+        reply = None
+    text = reply.get('result') if isinstance(reply, dict) else None
+    if not isinstance(text, str) or out.returncode != 0:
+        return dict(got, error='claude did not return usage text')
     for key, label in (('week', r'Current week \(all models\)'), ('session', r'Current session')):
         m = re.search(label + r':\s*(\d+(?:\.\d+)?)% used(?:\s*·\s*resets ([^\n]+))?', text)
         if m:
@@ -132,7 +159,9 @@ def codexbar(tool):
         return None
     for e in data.get('entries') or []:
         if str(e.get('provider') or '').lower() == tool:
-            used = e.get('weeklyUsedPercent') or (e.get('secondary') or {}).get('usedPercent')
+            used = e.get('weeklyUsedPercent')
+            if used is None:
+                used = (e.get('secondary') or {}).get('usedPercent')
             if used is not None:
                 return {'source': 'CodexBar', 'week': float(used)}
     return None
@@ -140,15 +169,21 @@ def codexbar(tool):
 
 def route(claude, codex):
     cw, xw, cap = claude.get('week'), codex.get('week'), limit()
-    if cw is None:
-        return 'Claude weekly usage unknown: route as usual and say so.'
-    if cw < cap:
-        return 'Claude week at %s%%: below %s%%, new implementation lanes stay on Claude.' % (pct(cw), pct(cap))
+    available = claude.get('available')
+    c = ('Claude unavailable (%s)' % claude.get('error', 'authentication required') if available is False
+         else 'Claude sign-in unknown' if available is None
+         else 'Claude weekly usage unknown' if cw is None else 'Claude week at %s%%' % pct(cw))
+    x = 'Codex weekly usage unknown' if xw is None else 'Codex week at %s%%' % pct(xw)
+    status = c + ', ' + x
     if xw is not None and xw >= cap:
-        return ('Claude week at %s%% and Codex at %s%%: both past %s%%. Finish running lanes, open no new ones, '
-                'tell %s.' % (pct(cw), pct(xw), pct(cap), common.user()))
-    return 'Claude week at %s%%: past %s%%, new implementation lanes go to Codex%s.' % (
-        pct(cw), pct(cap), '' if xw is not None else ' (its own usage is unknown)')
+        if available is True and (cw is None or cw < cap):
+            return 'claude', '%s: Codex reached %s%%, new tasks start on signed-in Claude.' % (status, pct(cap))
+        reason = 'both past %s%%' % pct(cap) if available is True else 'Claude is not confirmed signed in'
+        return None, '%s: %s. Finish running lanes, open no new ones, tell %s.' % (status, reason, common.user())
+    if available is True and cw is not None and xw is not None and cw < cap and xw - cw >= HEADROOM_GAP:
+        return 'claude', '%s: Claude has at least %d points more headroom, new tasks start on Claude.' % (
+            status, HEADROOM_GAP)
+    return 'codex', '%s: new tasks go to Codex.' % status
 
 
 def main(argv):
@@ -162,11 +197,12 @@ def main(argv):
     claude = found.get('claude') or {'error': 'timed out'}
     codex = found.get('codex') or {'error': 'timed out'}
     for tool, got in (('claude', claude), ('codex', codex)):
-        if got.get('week') is None:
+        if got.get('week') is None and got.get('available') is not False:
             got.update(codexbar(tool) or {})
             if got.get('week') is not None:
                 got.pop('error', None)
-    result = {'claude': claude, 'codex': codex, 'limit_pct': limit(), 'route': route(claude, codex)}
+    builds, description = route(claude, codex)
+    result = {'claude': claude, 'codex': codex, 'limit_pct': limit(), 'builds': builds, 'route': description}
     if '--json' in argv:
         print(json.dumps(result))
         return 0
